@@ -1,10 +1,12 @@
 # Lukas Kuhn et al. - https://arxiv.org/abs/2608.27395
+# Andy Zeyi Liu et al. - https://arxiv.org/abs/2612.06223
 
 import random
 from collections import namedtuple
-from math import pi
 
 import torch
+import torch.distributed as dist
+import torch.distributed.nn.functional as dist_fn
 import torch.nn.functional as F
 from torch import arange, cat, einsum, nn, stack
 from torch.nn import Module, ModuleList
@@ -69,10 +71,16 @@ def sigreg_loss(x, num_proj = 1024, knots = 17):
     x_t = einsum('... n d, d m -> ... n m', x, rand_projs)
     x_t = x_t[..., None] * t
 
-    ecf_cos, ecf_sin = x_t.cos().mean(dim = -3), x_t.sin().mean(dim = -3)
+    ecf = stack((x_t.cos().mean(dim = -3), x_t.sin().mean(dim = -3)))
+    world_size = dist.get_world_size() if dist.is_available() and dist.is_initialized() else 1
+
+    if world_size > 1:
+        ecf = dist_fn.all_reduce(ecf) / world_size
+
+    ecf_cos, ecf_sin = ecf
     err = (ecf_cos - phi).square() + ecf_sin.square()
 
-    return torch.trapezoid(err * phi, t, dim = -1).mean() * batch * 2
+    return torch.trapezoid(err * phi, t, dim = -1).mean() * (batch * world_size) * 2
 
 # augmentation utils
 
@@ -140,21 +148,21 @@ class RandomVideoCrop(Module):
 # factorized 3d rotary
 
 class VideoRotaryEmbedding(Module):
-    def __init__(self, dim, max_freq = 10.):
+    def __init__(self, dim, theta = 10000.):
         super().__init__()
         num_freq = dim // 6
         assert num_freq >= 1, f'dim_head ({dim}) must be at least 6 for 3d rotary'
 
-        scales = torch.linspace(1., max_freq / 2, num_freq)
-        self.register_buffer('scales', scales)
+        inv_freq = 1. / (theta ** (arange(num_freq, dtype = torch.float) / num_freq))
+        self.register_buffer('inv_freq', inv_freq, persistent = False)
 
     def forward(self, coords):
-        # coords: [b, n, 3] in [-1, 1]
+        # coords: [b, n, 3] integer grid coordinates
 
-        theta = coords[..., None] * self.scales * pi
-        theta = rearrange(theta, 'b n i j -> b n (i j)')
+        freqs = coords.float()[..., None] * self.inv_freq.float()
+        freqs = rearrange(freqs, 'b n i j -> b n (i j)')
 
-        sin, cos = theta.sin(), theta.cos()
+        sin, cos = freqs.sin(), freqs.cos()
         return tuple(repeat(t, 'b n d -> b 1 n (d j)', j = 2) for t in (sin, cos))
 
 def rotate_every_two(x):
@@ -247,7 +255,7 @@ class VideoTransformer(Module):
         dim_head = 64,
         dropout = 0.,
         emb_dropout = 0.,
-        rotary_max_freq = 10.,
+        rotary_theta = 10000.,
         block_causal = True
     ):
         super().__init__()
@@ -270,7 +278,7 @@ class VideoTransformer(Module):
         )
 
         self.cls_token = nn.Parameter(torch.randn(dim))
-        self.rotary_emb = VideoRotaryEmbedding(dim_head, max_freq = rotary_max_freq)
+        self.rotary_emb = VideoRotaryEmbedding(dim_head, theta = rotary_theta)
 
         self.transformer = Transformer(dim, depth, heads, dim_head, mlp_dim, dropout = dropout)
         self.norm = nn.RMSNorm(dim)
@@ -285,7 +293,7 @@ class VideoTransformer(Module):
         x = self.dropout(self.to_patch_embedding(video))
         tm, hm, wm = frames, height // self.patch_h, width // self.patch_w
 
-        # factorized [frame, height, width] coordinates in [-1, 1] and frame indices
+        # factorized [frame, height, width] integer coordinates
 
         grid = torch.cartesian_prod(
             arange(tm, device = device),
@@ -293,29 +301,26 @@ class VideoTransformer(Module):
             arange(wm, device = device)
         )
 
-        coords = (grid + 0.5) / torch.tensor([tm, hm, wm], dtype = torch.float, device = device)
-        coords = repeat(coords * 2. - 1., 'n i -> b n i', b = batch)
-        frame_idx = repeat(arange(tm, device = device), 't -> b (t s)', b = batch, s = hm * wm)
+        coords = repeat(grid, 'n i -> b n i', b = batch)
 
-        # uniform random token dropping (training only)
+        # uniform random token dropping
 
-        if exists(drop_ratio) and drop_ratio > 0. and self.training:
+        if exists(drop_ratio) and drop_ratio > 0.:
             assert 0. <= drop_ratio < 1.
             num_tokens, dim = x.shape[1], x.shape[-1]
-            num_keep = max(1, int(num_tokens * (1 - drop_ratio)))
+            num_keep = max(1, int(round(num_tokens * (1 - drop_ratio))))
 
             indices = torch.rand(batch, num_tokens, device = device).topk(num_keep, dim = -1).indices
+            indices = indices.sort(dim = -1).values
 
             x = x.gather(1, repeat(indices, 'b n -> b n d', d = dim))
             coords = coords.gather(1, repeat(indices, 'b n -> b n i', i = 3))
-            frame_idx = frame_idx.gather(1, indices)
 
-        # prepend CLS token (never dropped, coord 0, frame_idx -1)
+        # prepend CLS token (never dropped, coord -1 for causal mask, clamped to 0 for identity rotary)
 
         cls_tokens = repeat(self.cls_token, 'd -> b 1 d', b = batch)
         x = cat((cls_tokens, x), dim = 1)
-        coords = cat((torch.zeros(batch, 1, 3, device = device), coords), dim = 1)
-        frame_idx = cat((torch.full((batch, 1), -1, device = device), frame_idx), dim = 1)
+        coords = cat((torch.full((batch, 1, 3), -1, dtype = grid.dtype, device = device), coords), dim = 1)
 
         seq_len = x.shape[1]
 
@@ -324,13 +329,14 @@ class VideoTransformer(Module):
         block_mask, dense_mask = None, None
 
         if self.block_causal:
+            frame_idx = coords[..., 0]
             if flex_attention_supported(device):
                 block_fn = create_block_causal_mask_fn(frame_idx)
                 block_mask = create_block_mask(block_fn, batch, None, seq_len, seq_len, device = device)
             else:
                 dense_mask = create_dense_block_causal_mask(frame_idx)
 
-        rotary_pos_emb = self.rotary_emb(coords)
+        rotary_pos_emb = self.rotary_emb(coords.clamp_min(0))
 
         x = self.transformer(x, rotary_pos_emb, block_mask = block_mask, dense_mask = dense_mask)
         return self.norm(x)
@@ -365,9 +371,9 @@ class LeVJEPA(Module):
         encoder,
         image_size,
         local_size = 96,
-        num_local_views = 4,
+        num_local_views = 6,
         num_classes_K = 256,
-        projection_hidden = 256,
+        projection_hidden = 2048,
         local_crop_scale = (0.02, 0.4),
         global_crop_scale = (0.8, 1.0),
         drop_ratio = 0.95,
@@ -375,7 +381,7 @@ class LeVJEPA(Module):
         norm_fn = None,
         use_weight_standardization = False,
         invariance_loss_weight = 1.,
-        sigreg_loss_weight = 0.02,
+        sigreg_loss_weight = 0.06,
         sigreg_loss_kwargs = dict(num_proj = 1024, knots = 17),
         local_augment_fn = None,
         global_augment_fn = None,
@@ -427,11 +433,11 @@ class LeVJEPA(Module):
 
         projections = self.projector(rearrange(cls_tokens, 'b v d -> (b v) d'))
         projections = rearrange(projections, '(b v) d -> b v d', b = batch)
-        proj_global = projections[:, :1]
+        proj_global, proj_locals = projections[:, :1], projections[:, 1:]
 
         # invariance loss
 
-        invariance_loss = F.mse_loss(projections, proj_global.expand_as(projections))
+        invariance_loss = F.mse_loss(proj_locals, proj_global.expand_as(proj_locals))
 
         # sigreg loss
 

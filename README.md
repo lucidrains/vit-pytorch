@@ -1223,9 +1223,9 @@ The factorized encoder variant is a spatial transformer followed by a temporal o
 
 ```python
 import torch
-from vit_pytorch.vivit import ViT
+from vit_pytorch.vivit import ViViT
 
-v = ViT(
+v = ViViT(
     image_size = 128,          # image size
     frames = 16,               # number of frames
     image_patch_size = 16,     # image patch size

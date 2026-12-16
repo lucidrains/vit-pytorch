@@ -90,11 +90,11 @@ preds = v(img) # (1, 1000)
 
 ## Parameters
 
-- `image_size`: int.
-Image size. If you have rectangular images, make sure your image size is the maximum of the width and height
-- `patch_size`: int.
-Size of patches. `image_size` must be divisible by `patch_size`.
-The number of patches is: ` n = (image_size // patch_size) ** 2` and `n` **must be greater than 16**.
+- `image_size`: int or `(height, width)`.
+A single integer sets both image dimensions.
+- `patch_size`: int or `(patch_height, patch_width)`.
+A single integer sets both patch dimensions. Each image dimension must be divisible by the corresponding patch dimension.
+The number of patches is `(height // patch_height) * (width // patch_width)`.
 - `num_classes`: int.
 Number of classes to classify.
 - `dim`: int.

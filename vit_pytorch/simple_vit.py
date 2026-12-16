@@ -12,7 +12,7 @@ def pair(t):
 def posemb_sincos_2d(h, w, dim, temperature: int = 10000, dtype = torch.float32):
     y, x = torch.meshgrid(torch.arange(h), torch.arange(w), indexing="ij")
     assert (dim % 4) == 0, "feature dimension must be multiple of 4 for sincos emb"
-    omega = torch.arange(dim // 4) / (dim // 4 - 1)
+    omega = torch.arange(dim // 4) / max(dim // 4 - 1, 1)
     omega = 1.0 / (temperature ** omega)
 
     y = y.flatten()[:, None] * omega[None, :]

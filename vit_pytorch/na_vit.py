@@ -35,6 +35,9 @@ def posemb_grid(ph, pw, device):
 
 # auto grouping images
 
+def kept_token_count(seq_len, token_dropout):
+    return max(1, int(seq_len * (1 - token_dropout)))
+
 def group_images_by_max_seq_len(
     images: List[Tensor],
     patch_size: int,
@@ -58,8 +61,7 @@ def group_images_by_max_seq_len(
         image_dims = image.shape[-2:]
         ph, pw = map(lambda t: t // patch_size, image_dims)
 
-        image_seq_len = (ph * pw)
-        image_seq_len = int(image_seq_len * (1 - calc_token_dropout(*image_dims)))
+        image_seq_len = kept_token_count(ph * pw, calc_token_dropout(*image_dims))
 
         assert image_seq_len <= max_seq_len, f'image with dimensions {image_dims} exceeds maximum sequence length'
 
@@ -308,7 +310,7 @@ class NaViT(nn.Module):
                     image_dims = images[i].shape[-2:]
                     token_dropout = self.calc_token_dropout(*image_dims)
                     seq_len = seq.shape[0]
-                    num_keep = max(1, int(seq_len * (1 - token_dropout)))
+                    num_keep = kept_token_count(seq_len, token_dropout)
                     keep_indices = torch.randn((seq_len,), device=device).topk(num_keep, dim=-1).indices
                     sequences[i] = seq[keep_indices]
                     positions[i] = pos[keep_indices]

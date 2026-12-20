@@ -1,3 +1,4 @@
+import pytest
 import torch
 from vit_pytorch import ViT
 
@@ -28,3 +29,23 @@ def test_navit_grouping_counts_the_last_patch_after_token_dropout():
     )
 
     assert [len(group) for group in groups] == [2, 2, 1]
+
+@pytest.mark.parametrize('is_3d', (False, True))
+def test_nested_navit_defaults_to_no_token_dropout(is_3d):
+    if is_3d:
+        from vit_pytorch.na_vit_nested_tensor_3d import NaViT
+        inputs = [torch.randn(3, 4, 16, 16), torch.randn(3, 2, 8, 16)]
+        kwargs = dict(max_frames = 4, frame_patch_size = 2)
+    else:
+        from vit_pytorch.na_vit_nested_tensor import NaViT
+        inputs = [torch.randn(3, 16, 16), torch.randn(3, 8, 16)]
+        kwargs = {}
+
+    model = NaViT(
+        image_size = 16, patch_size = 4, num_classes = 3,
+        dim = 16, depth = 1, heads = 2, dim_head = 8, mlp_dim = 32, **kwargs
+    )
+
+    logits = model(inputs)
+    model.token_dropout_prob = 0.
+    torch.testing.assert_close(logits, model(inputs))

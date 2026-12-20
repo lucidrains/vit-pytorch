@@ -249,7 +249,7 @@ class NaViT(Module):
 
         seq_lens = torch.tensor([i.shape[0] for i in tokens], device = device)
 
-        if self.training and self.token_dropout_prob > 0:
+        if self.training and default(self.token_dropout_prob, 0.) > 0:
 
             keep_seq_lens = ((1. - self.token_dropout_prob) * seq_lens).int().clamp(min = 1)
 

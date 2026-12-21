@@ -116,9 +116,11 @@ Embedding dropout rate.
 
 ## Simple ViT
 
-<a href="https://arxiv.org/abs/2205.01580">An update</a> from some of the same authors of the original paper proposes simplifications to `ViT` that allows it to train faster and better.
+<a href="https://arxiv.org/abs/2205.01580">This paper</a> describes a simpler way to train `ViT` and finds that a linear classification head performs about as well as an MLP head.
 
-Among these simplifications include 2d sinusoidal positional embedding, global average pooling (no CLS token), no dropout, batch sizes of 1024 rather than 4096, and use of RandAugment and MixUp augmentations. They also show that a simple linear at the end is not significantly worse than the original MLP head
+`SimpleViT` uses fixed 2D sinusoidal position embeddings, global average pooling without a CLS token, and a linear classification head. It has no dropout layers.
+
+To follow the paper's training recipe, set the batch size to 1024 and apply RandAugment and MixUp in your training pipeline before passing images to `SimpleViT`.
 
 You can use it by importing the `SimpleViT` as shown below
 

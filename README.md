@@ -2545,6 +2545,18 @@ Coming from computer vision and new to transformers? Here are some resources tha
 ```
 
 ```bibtex
+@misc{wang2025pi3scalablepermutationequivariantvisual,
+    title   = {$\pi^3$: Scalable Permutation-Equivariant Visual Geometry Learning},
+    author  = {Yifan Wang and Jianjun Zhou and Haoyi Zhu and Wenzheng Chang and Yang Zhou and Zizun Li and Junyi Chen and Jiangmiao Pang and Chunhua Shen and Tong He},
+    year    = {2025},
+    eprint  = {2507.13347},
+    archivePrefix = {arXiv},
+    primaryClass = {cs.CV},
+    url     = {https://arxiv.org/abs/2507.13347},
+}
+```
+
+```bibtex
 @misc{tandon2025e2ettt,
     title   = {End-to-End Test-Time Training for Long Context},
     author  = {Arnuv Tandon and Karan Dalal and Xinhao Li and Daniel Koceja and Marcel Rød and Sam Buchanan and Xiaolong Wang and Jure Leskovec and Sanmi Koyejo and Tatsunori Hashimoto and Carlos Guestrin and Jed McCaleb and Yejin Choi and Yu Sun},

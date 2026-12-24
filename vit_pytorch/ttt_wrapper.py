@@ -161,8 +161,8 @@ class LowRankModule(Module):
         out_dim, *in_shape = module.weight.shape
         assert rank < min(out_dim, prod(in_shape))
 
-        self.weight_a = Parameter(torch.randn(out_dim, rank))
-        self.weight_b = Parameter(torch.zeros(rank, *in_shape))
+        self.weight_a = Parameter(module.weight.new_empty((out_dim, rank)).normal_())
+        self.weight_b = Parameter(module.weight.new_zeros((rank, *in_shape)))
         self.bias = Parameter(module.bias.detach().clone()) if exists(module.bias) else None
 
         if isinstance(module, Linear):
@@ -212,8 +212,8 @@ class TTTModule(Module):
         self.muon_steps = muon_steps
         self.muon_lr = muon_lr
 
-        num_params = len(list(module.parameters()))
-        self.log_lr_wd = Parameter(torch.zeros(2, num_params)) if learn_lr_wd else None
+        params = list(module.parameters())
+        self.log_lr_wd = Parameter(params[0].new_zeros((2, len(params)))) if learn_lr_wd else None
 
         self.record_out = False
         self.last_out = None
@@ -524,12 +524,13 @@ class TTTWrapper(Module):
         last_wrapper = self.ttt_wrappers[-1]
         last_wrapper.record_out = True
         tap_dim = last_wrapper.out_dim
+        tap_param = next(last_wrapper.module.parameters())
 
         if not exists(inner_loss_fn):
-            self.ttt_latent_loss = TTTLatentLoss(tap_dim)
+            self.ttt_latent_loss = TTTLatentLoss(tap_dim).to(tap_param)
 
         if ttt_data_gated_lr_wd:
-            self.ttt_gate = TTTDataGate(tap_dim, num_targets = len(self.ttt_wrappers))
+            self.ttt_gate = TTTDataGate(tap_dim, num_targets = len(self.ttt_wrappers)).to(tap_param)
 
     @property
     def has_ttt(self):

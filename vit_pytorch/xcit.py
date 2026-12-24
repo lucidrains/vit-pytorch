@@ -44,7 +44,7 @@ class LayerScale(Module):
         super().__init__()
         if depth <= 18:
             init_eps = 0.1
-        elif 18 > depth <= 24:
+        elif 18 < depth <= 24:
             init_eps = 1e-5
         else:
             init_eps = 1e-6

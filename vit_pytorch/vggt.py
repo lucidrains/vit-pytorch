@@ -1,5 +1,7 @@
 # VGGT: Visual Geometry Grounded Transformer
 # Jianyuan Wang et al. (CVPR 2025) - https://arxiv.org/abs/2503.11651
+#
+# Permutation equivariance: pi^3 (Yifan Wang et al., ICLR 2026) - https://arxiv.org/abs/2507.13347
 
 from collections import namedtuple
 from functools import partial
@@ -78,16 +80,21 @@ DEFAULT_POSE_SPEC = (
 )
 
 def expand_frame_tokens(
-    tokens, # (2 ... d)
+    tokens, # (1 ... d) | (2 ... d)
     batch,
     frames
 ):
-    # index 0 anchors frame 0 as the world origin; index 1 is shared across remaining frames
+    # (1 ... d): permutation-equivariant (pi^3), shared across all views
+    # (2 ... d): frame-0 anchored, index 0 is world origin and index 1 is shared across rest
+
+    if tokens.shape[0] == 1:
+        return repeat(tokens, '1 ... -> b s ...', b = batch, s = frames) # (b s ... d)
 
     first, rest = tokens
-    first = repeat(first, '... -> b 1 ...', b = batch)
-    rest = repeat(rest, '... -> b s ...', b = batch, s = frames - 1)
-    return cat((first, rest), dim = 1) # (b s ... d)
+    return cat((
+        repeat(first, '... -> b 1 ...', b = batch),
+        repeat(rest, '... -> b s ...', b = batch, s = frames - 1)
+    ), dim = 1)                                                          # (b s ... d)
 
 def bilinear_sample(
     fmap,                   # (b c h w)
@@ -103,8 +110,7 @@ def sample_points_2d(
     fmap,  # (b c h w)
     coords # (b n 2)
 ):
-    coords = rearrange(coords, 'b n xy -> b n 1 xy')
-    out = bilinear_sample(fmap, coords)
+    out = bilinear_sample(fmap, rearrange(coords, 'b n xy -> b n 1 xy'))
     return rearrange(out, 'b c n 1 -> b n c') # (b n c)
 
 # 2d rotary
@@ -112,17 +118,15 @@ def sample_points_2d(
 def rotate_half(
     x # (... d)
 ):
-    x = rearrange(x, '... (d two) -> ... d two', two = 2)
-    x1, x2 = x.unbind(dim = -1)
-    x = stack((-x2, x1), dim = -1)
-    return rearrange(x, '... d two -> ... (d two)')
+    x1, x2 = rearrange(x, '... (d two) -> two ... d', two = 2)
+    return rearrange([-x2, x1], 'two ... d -> ... (d two)')
 
 def apply_rotary_emb(
     t,     # (b ... h n d)
     rotary # ((1 n d), (1 n d))
 ):
     cos, sin = rotary
-    return (t * cos + rotate_half(t) * sin).type_as(t)
+    return t * cos.to(t.dtype) + rotate_half(t) * sin.to(t.dtype)
 
 class Rotary2D(Module):
     def __init__(
@@ -151,9 +155,8 @@ class Rotary2D(Module):
             indexing = 'ij'
         )
 
-        pos = stack((gy, gx), dim = -1).float()
-        pos = rearrange(pos, 'gh gw yx -> (gh gw) yx')         # ((gh gw) 2)
-        pos = F.pad(pos, (0, 0, num_special, 0))               # (n 2)
+        pos = rearrange(stack((gy, gx), dim = -1).float(), 'gh gw yx -> (gh gw) yx') # ((gh gw) 2)
+        pos = F.pad(pos, (0, 0, num_special, 0))                                     # (n 2)
 
         ang = einsum(pos, self.inv_freq, 'n yx, d -> n yx d')
         ang = repeat(ang, 'n yx d -> 1 n (yx d two)', two = 2) # (1 n d)
@@ -181,10 +184,7 @@ class MultiHeadAttentionResidual(Module):
         history # [(b ... d)]
     ):
         values = stack(history)                                  # (l b ... d)
-        keys = self.norm(values)
-
-        sim = einsum(keys, self.pseudo_queries, 'l ... d, h d -> h ... l')
-        attn = sim.softmax(dim = -1)                             # over depth
+        attn = einsum(self.norm(values), self.pseudo_queries, 'l ... d, h d -> h ... l').softmax(dim = -1)
 
         values = rearrange(values, 'l ... (h c) -> l h ... c', h = self.heads)
         out = einsum(attn, values, 'h ... l, l h ... c -> ... h c')
@@ -299,19 +299,21 @@ def make_layer(
         FeedForward(dim, mult = mlp_mult)
     ])
 
+def resolve_residual(
+    res,    # MultiHeadAttentionResidual | None
+    history # [(b ... d)]
+):
+    return res(history) if exists(res) else last(history)
+
 def apply_residual(
     res,             # MultiHeadAttentionResidual | None
     history,         # [(b ... d)]
     fn,
     attn_res = True
 ):
-    h = res(history) if exists(res) else last(history)
+    h = resolve_residual(res, history)
     out = fn(h)
-
-    if attn_res:
-        return h, [*history, out]
-
-    return h, [out + h]
+    return (h, [*history, out]) if attn_res else (h, [out + h])
 
 # alternating-attention multi-view backbone
 
@@ -331,7 +333,8 @@ class VGGTAggregator(Module):
         rope_freq = 100.,
         num_scales = 4,
         attn_res = True,
-        attn_res_heads = 1
+        attn_res_heads = 1,
+        permutation_equivariant = False
     ):
         super().__init__()
         assert depth >= 1 and num_scales >= 1
@@ -339,6 +342,7 @@ class VGGTAggregator(Module):
         ph, pw = self.patch_size = pair(patch_size)
         self.num_special = 1 + num_register_tokens
         self.attn_res = attn_res
+        self.permutation_equivariant = permutation_equivariant
 
         self.tap_indices = tuple(
             max(0, round((i + 1) * depth / num_scales) - 1)
@@ -372,8 +376,16 @@ class VGGTAggregator(Module):
 
         self.final_attn_res = MultiHeadAttentionResidual(dim, heads = attn_res_heads) if attn_res else None
 
-        self.camera_token = Parameter(torch.randn(2, dim))
-        self.register_tokens = Parameter(torch.randn(2, num_register_tokens, dim))
+        # pi^3: single shared token template across all views removes frame-0 anchor bias
+
+        num_token_types = 1 if permutation_equivariant else 2
+        self.camera_token = Parameter(torch.randn(num_token_types, dim))
+        self.register_tokens = Parameter(torch.randn(num_token_types, num_register_tokens, dim))
+
+    @staticmethod
+    def attend_global(attn, h, rotary = None):
+        h, unpack_global = pack_with_inverse(h, 'b * d')
+        return unpack_global(attn(h, rotary = rotary))
 
     def forward(
         self,
@@ -386,10 +398,9 @@ class VGGTAggregator(Module):
         # patch embedding
 
         frames, unpack_frames = pack_with_inverse(images, '* c h w')
-        tokens = self.patch_embed(frames)                                    # ((b s) p d)
-        tokens = unpack_frames(tokens, '* p d')                              # (b s p d)
+        tokens = unpack_frames(self.patch_embed(frames), '* p d')            # (b s p d)
 
-        # prepend frame-0 anchored camera and register tokens
+        # prepend camera and register tokens (frame-0 anchored, or symmetric for pi^3)
 
         cam = expand_frame_tokens(self.camera_token, b, s)                   # (b s d)
         regs = expand_frame_tokens(self.register_tokens, b, s)               # (b s r d)
@@ -408,8 +419,7 @@ class VGGTAggregator(Module):
         # alternating frame and global attention
 
         history = [x]
-        taps = dict()
-        pending_frame = dict()
+        taps, pending_frame = dict(), dict()
         tap_set = set(self.tap_indices)
 
         for idx, (frame_layer, global_layer) in enumerate(self.layers):
@@ -417,10 +427,7 @@ class VGGTAggregator(Module):
             global_attn_res, global_attn, global_ff_res, global_ff = global_layer
 
             run_frame_attn = partial(frame_attn, rotary = frame_rotary)
-
-            def run_global_attn(h):
-                h, unpack_global = pack_with_inverse(h, 'b * d')
-                return unpack_global(global_attn(h, rotary = global_rotary))
+            run_global_attn = partial(self.attend_global, global_attn, rotary = global_rotary)
 
             prev_global_out, history = apply_residual(frame_attn_res, history, run_frame_attn, self.attn_res)
 
@@ -437,9 +444,9 @@ class VGGTAggregator(Module):
 
         # final attention residual over all depth outputs
 
-        x = self.final_attn_res(history) if exists(self.final_attn_res) else last(history)
+        x = resolve_residual(self.final_attn_res, history)
         last_idx = len(self.layers) - 1
-        taps[last_idx] = cat((pending_frame[last_idx], x), dim = -1)                     # (b s n (2 d))
+        taps[last_idx] = cat((pending_frame[last_idx], x), dim = -1) # (b s n (2 d))
 
         # unpack multi-scale patch tokens and final camera tokens
 
@@ -523,7 +530,7 @@ class CameraHead(Module):
 
             # final attention residual before out norm and pose delta
 
-            x = self.final_attn_res(history) if exists(self.final_attn_res) else last(history)
+            x = resolve_residual(self.final_attn_res, history)
 
             delta = self.to_delta(x)                                     # (b s dp)
             pred = pred + delta if exists(pred) else delta
@@ -597,20 +604,15 @@ class DenseHead(Module):
             for t, proj in zip(multi_scale_tokens, self.projs)
         ]
 
-        x = cat(grids, dim = 1)          # ((b s) (k dh) gh gw)
-        x = self.decoder(x)              # ((b s) du (2 gh) (2 gw))
-        x = upsample(x, size = out_size) # ((b s) du h' w')
+        x = upsample(self.decoder(cat(grids, dim = 1)), size = out_size)          # ((b s) du h' w')
 
-        out = self.to_out(x)             # ((b s) c h' w')
-        out = rearrange(out, '(b s) c h w -> b s h w c', b = b, s = s)
-        out = self.activation(out)       # (b s h' w' c)
+        out = self.activation(rearrange(self.to_out(x), '(b s) c h w -> b s h w c', b = b, s = s))
 
         if not exists(self.to_conf):
             return out
 
-        conf = self.to_conf(x)           # ((b s) 1 h' w')
-        conf = rearrange(conf, '(b s) 1 h w -> b s h w', b = b, s = s)
-        return out, 1. + conf.exp()      # (b s h' w' c), (b s h' w')
+        conf = rearrange(self.to_conf(x), '(b s) 1 h w -> b s h w', b = b, s = s)
+        return out, 1. + conf.exp()                                               # (b s h' w' c), (b s h' w')
 
 # point tracking head (iterative correlation pyramid + factored spatio-temporal transformer)
 
@@ -690,9 +692,13 @@ class TrackHead(Module):
 
         span = linspace(-corr_radius, corr_radius, corr_window)
         dx, dy = meshgrid(span, span, indexing = 'xy')
-        delta = stack((dx, dy), dim = -1)
-        delta = rearrange(delta, 'ky kx xy -> 1 ky kx xy') # (1 k k 2)
+        delta = rearrange(stack((dx, dy), dim = -1), 'ky kx xy -> 1 ky kx xy') # (1 k k 2)
         self.register_buffer('delta', delta, persistent = False)
+
+    @staticmethod
+    def attend_time(attn, h):
+        h = rearrange(h, 'b s n d -> b n s d')
+        return rearrange(attn(h), 'b n s d -> b s n d')
 
     def sample_corr(
         self,
@@ -722,16 +728,14 @@ class TrackHead(Module):
         image_size,         # (h w)
         query_points        # (b n 2)
     ):
-        fmaps = self.to_fmaps(multi_scale_tokens, image_size)        # (b s h' w' dh)
-        fmaps = rearrange(fmaps, 'b s h w c -> b s c h w')           # (b s dh h' w')
+        fmaps = rearrange(self.to_fmaps(multi_scale_tokens, image_size), 'b s h w c -> b s c h w') # (b s dh h' w')
         s = fmaps.shape[1]
 
-        query_coords = query_points.to(fmaps) / self.stride          # (b n 2)
-        anchor = rearrange(query_coords, 'b n xy -> b 1 n xy')       # (b 1 n 2)
-        coords = repeat(query_coords, 'b n xy -> b s n xy', s = s)   # (b s n 2)
+        query_coords = query_points.to(fmaps) / self.stride                                        # (b n 2)
+        anchor = rearrange(query_coords, 'b n xy -> b 1 n xy')                                     # (b 1 n 2)
+        coords = repeat(query_coords, 'b n xy -> b s n xy', s = s)                                 # (b s n 2)
 
-        query_feats = sample_points_2d(fmaps[:, 0], query_coords)    # (b n dh)
-        track_feats = repeat(query_feats, 'b n d -> b s n d', s = s) # (b s n dh)
+        track_feats = repeat(sample_points_2d(fmaps[:, 0], query_coords), 'b n d -> b s n d', s = s) # (b s n dh)
 
         # multi-scale feature pyramid
 
@@ -763,9 +767,7 @@ class TrackHead(Module):
                 time_attn_res, time_attn, time_ff_res, time_ff = time_layer
                 space_attn_res, space_attn, space_ff_res, space_ff = space_layer
 
-                def run_time_attn(h):
-                    h = rearrange(h, 'b s n d -> b n s d')
-                    return rearrange(time_attn(h), 'b n s d -> b s n d')
+                run_time_attn = partial(self.attend_time, time_attn)
 
                 _, history = apply_residual(time_attn_res, history, run_time_attn, self.attn_res)
                 _, history = apply_residual(time_ff_res, history, time_ff, self.attn_res)
@@ -774,7 +776,7 @@ class TrackHead(Module):
 
             # final attention residual before out norm
 
-            x = self.final_attn_res(history) if exists(self.final_attn_res) else last(history)
+            x = resolve_residual(self.final_attn_res, history)
 
             x = self.out_norm(x)
             track_feats = track_feats + self.to_delta_feat(x)
@@ -807,6 +809,7 @@ class VGGT(Module):
         num_scales = 4,
         attn_res = True,
         attn_res_heads = 1,
+        permutation_equivariant = False,
         dense_dim = 256,
         dim_depth = 1,
         dim_point = 3,
@@ -837,7 +840,8 @@ class VGGT(Module):
             rope_freq = rope_freq,
             num_scales = num_scales,
             attn_res = attn_res,
-            attn_res_heads = attn_res_heads
+            attn_res_heads = attn_res_heads,
+            permutation_equivariant = permutation_equivariant
         )
 
         self.camera_head = CameraHead(
@@ -851,23 +855,15 @@ class VGGT(Module):
             attn_res_heads = attn_res_heads
         ) if enable_camera else None
 
-        self.depth_head = DenseHead(
+        dense = partial(
+            DenseHead,
             dim_in,
-            dim_depth,
             patch_size = patch_size,
             dim_hidden = dense_dim,
-            num_scales = num_scales,
-            activation = torch.exp
-        ) if enable_depth else None
-
-        self.point_head = DenseHead(
-            dim_in,
-            dim_point,
-            patch_size = patch_size,
-            dim_hidden = dense_dim,
-            num_scales = num_scales,
-            activation = inverse_log
-        ) if enable_point else None
+            num_scales = num_scales
+        )
+        self.depth_head = dense(dim_depth, activation = torch.exp) if enable_depth else None
+        self.point_head = dense(dim_point, activation = inverse_log) if enable_point else None
 
         self.track_head = TrackHead(
             dim_in,

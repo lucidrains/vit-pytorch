@@ -28,3 +28,9 @@ def test_navit_grouping_counts_the_last_patch_after_token_dropout():
     )
 
     assert [len(group) for group in groups] == [2, 2, 1]
+
+def test_xcit_layer_scale_init_follows_depth():
+    from vit_pytorch.xcit import LayerScale
+
+    scales = [LayerScale(4, torch.nn.Identity(), depth = depth).scale[0].item() for depth in (18, 19, 24, 25)]
+    assert torch.allclose(torch.tensor(scales), torch.tensor([0.1, 1e-5, 1e-5, 1e-6]))

@@ -214,14 +214,15 @@ class Transformer(nn.Module):
         heads = 8,
         ff_mult = 4,
         dropout = 0.,
-        norm_output = True
+        norm_output = True,
+        window_size = 7
     ):
         super().__init__()
         self.layers = nn.ModuleList([])
 
         for ind in range(depth):
             self.layers.append(nn.ModuleList([
-                DSSA(dim, heads = heads, dim_head = dim_head, dropout = dropout),
+                DSSA(dim, heads = heads, dim_head = dim_head, dropout = dropout, window_size = window_size),
                 FeedForward(dim, mult = ff_mult, dropout = dropout),
             ]))
 
@@ -271,7 +272,16 @@ class SepViT(nn.Module):
             self.layers.append(nn.ModuleList([
                 OverlappingPatchEmbed(layer_dim_in, layer_dim, stride = layer_stride),
                 PEG(layer_dim),
-                Transformer(dim = layer_dim, depth = layer_depth, heads = layer_heads, ff_mult = ff_mult, dropout = dropout, norm_output = not is_last),
+                Transformer(
+                    dim = layer_dim,
+                    depth = layer_depth,
+                    heads = layer_heads,
+                    dim_head = dim_head,
+                    window_size = layer_window_size,
+                    ff_mult = ff_mult,
+                    dropout = dropout,
+                    norm_output = not is_last
+                ),
             ]))
 
         self.mlp_head = nn.Sequential(

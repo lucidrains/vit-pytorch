@@ -1519,12 +1519,12 @@ v = ViT(
     emb_dropout = 0.1
 )
 
-# import Recorder and wrap the ViT
+# import Extractor and wrap the ViT
 
 from vit_pytorch.extractor import Extractor
 v = Extractor(v)
 
-# forward pass now returns predictions and the attention maps
+# forward pass now returns logits and embeddings
 
 img = torch.randn(1, 3, 256, 256)
 logits, embeddings = v(img)
@@ -1534,7 +1534,7 @@ logits, embeddings = v(img)
 embeddings # (1, 65, 1024) - (batch x patches x model dim)
 ```
 
-Or say for `CrossViT`, which has a multi-scale encoder that outputs two sets of embeddings for 'large' and 'small' scales
+For `CrossViT`, the multi-scale encoder returns embeddings for the small patches first, then the large patches.
 
 ```python
 import torch
@@ -1565,14 +1565,14 @@ v = CrossViT(
 from vit_pytorch.extractor import Extractor
 v = Extractor(v, layer_name = 'multi_scale_encoder') # take embedding coming from the output of multi-scale-encoder
 
-# forward pass now returns predictions and the attention maps
+# forward pass now returns logits and embeddings
 
 img = torch.randn(1, 3, 256, 256)
 logits, embeddings = v(img)
 
 # there is one extra token due to the CLS token
 
-embeddings # ((1, 257, 192), (1, 17, 384)) - (batch x patches x dimension) <- large and small scales respectively
+embeddings # ((1, 257, 192), (1, 17, 384)) - 16x16 and 64x64 patches, respectively
 ```
 
 ## JetViT

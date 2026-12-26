@@ -1384,6 +1384,8 @@ for _ in range(100):
 torch.save(model.state_dict(), './pretrained-net.pt')
 ```
 
+Set `image_channels` to match the backbone, keeping the default of 3 for RGB inputs. For other channel counts, supply compatible `augment_fn` and `augment_fn2` transforms.
+
 ## EsViT
 
 <img src="./images/esvit.png" width="350px"></img>

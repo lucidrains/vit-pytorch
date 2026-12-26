@@ -197,7 +197,8 @@ class Dino(nn.Module):
         moving_average_decay = 0.9,
         center_moving_average_decay = 0.9,
         augment_fn = None,
-        augment_fn2 = None
+        augment_fn2 = None,
+        image_channels = 3
     ):
         super().__init__()
         self.net = net
@@ -246,7 +247,7 @@ class Dino(nn.Module):
         self.to(device)
 
         # send a mock image tensor to instantiate singleton parameters
-        self.forward(torch.randn(2, 3, image_size, image_size, device=device))
+        self.forward(torch.randn(2, image_channels, image_size, image_size, device=device))
 
     @singleton('teacher_encoder')
     def _get_teacher_encoder(self):

@@ -20,6 +20,18 @@ def divisible_by(num, den):
 def pair(t):
     return t if isinstance(t, tuple) else (t, t)
 
+def mean_pool(x, mask = None):
+    if not exists(mask):
+        return reduce(x, 'b ... d -> b d', 'mean')
+
+    # Average any spatial tokens before pooling the valid frame patches.
+    x = reduce(x, 'b f ... d -> b f d', 'mean')
+    mask = rearrange(mask, 'b f -> b f 1')
+    x = x.masked_fill(~mask, 0.)
+    # Accumulate in at least float32 so the sum of half precision values does not overflow.
+    total = x.sum(dim = 1, dtype = torch.promote_types(x.dtype, torch.float32))
+    return (total / mask.sum(dim = 1).clamp(min = 1)).to(x.dtype)
+
 # classes
 
 class FeedForward(Module):
@@ -269,13 +281,13 @@ class ViViT(Module):
 
             # excise out temporal cls token or average pool
 
-            x = x[:, 0] if not self.global_average_pool else reduce(x, 'b f d -> b d', 'mean')
+            x = x[:, 0] if not self.global_average_pool else mean_pool(x, temporal_mask)
 
         elif self.variant == 'factorized_self_attention':
 
             x = self.factorized_transformer(x, mask = temporal_mask)
 
-            x = x[:, 0, 0] if not self.global_average_pool else reduce(x, 'b f n d -> b d', 'mean')
+            x = x[:, 0, 0] if not self.global_average_pool else mean_pool(x, temporal_mask)
 
         x = self.to_latent(x)
         return self.mlp_head(x)

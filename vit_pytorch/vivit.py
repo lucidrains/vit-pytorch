@@ -65,7 +65,7 @@ class Attention(Module):
             out = F.scaled_dot_product_attention(
                 q, k, v,
                 attn_mask = mask,
-                dropout_p = self.dropout_p,
+                dropout_p = self.dropout_p if self.training else 0.,
                 is_causal = False,
                 scale = self.scale
             )

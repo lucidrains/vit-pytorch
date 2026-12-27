@@ -28,7 +28,9 @@ def mean_pool(x, mask = None):
     x = reduce(x, 'b f ... d -> b f d', 'mean')
     mask = rearrange(mask, 'b f -> b f 1')
     x = x.masked_fill(~mask, 0.)
-    return x.sum(dim = 1) / mask.sum(dim = 1).clamp(min = 1)
+    # Accumulate in at least float32 so the sum of half precision values does not overflow.
+    total = x.sum(dim = 1, dtype = torch.promote_types(x.dtype, torch.float32))
+    return (total / mask.sum(dim = 1).clamp(min = 1)).to(x.dtype)
 
 # classes
 

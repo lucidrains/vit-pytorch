@@ -1,12 +1,12 @@
 import pytest
 import torch
 
-from vit_pytorch.vivit import ViViT
+from vit_pytorch import vivit
 
 
 @pytest.mark.parametrize('variant', ['factorized_encoder', 'factorized_self_attention'])
 def test_mean_pool_ignores_padded_frames(variant):
-    model = ViViT(
+    model = vivit.ViViT(
         image_size = 8,
         image_patch_size = 4,
         frames = 8,
@@ -30,3 +30,10 @@ def test_mean_pool_ignores_padded_frames(variant):
         actual = model(video, mask = mask)
 
     torch.testing.assert_close(actual, expected)
+
+
+def test_masked_mean_pool_avoids_half_precision_overflow():
+    x = torch.full((1, 4096, 1), 16., dtype = torch.float16)
+    mask = torch.ones((1, 4096), dtype = torch.bool)
+
+    torch.testing.assert_close(vivit.mean_pool(x, mask), x.mean(dim = 1))

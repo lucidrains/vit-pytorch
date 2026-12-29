@@ -143,7 +143,7 @@ class Attention(nn.Module):
 
         # add dynamic positional bias
 
-        pos = torch.arange(-wsz, wsz + 1, device = device)
+        pos = torch.arange(1 - wsz, wsz, device = device)
         rel_pos = torch.stack(torch.meshgrid(pos, pos, indexing = 'ij'))
         rel_pos = rearrange(rel_pos, 'c i j -> (i j) c')
         biases = self.dpb(rel_pos.float())

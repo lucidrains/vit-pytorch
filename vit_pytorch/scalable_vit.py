@@ -225,7 +225,7 @@ class Transformer(nn.Module):
         self.norm = ChanLayerNorm(dim) if norm_output else nn.Identity()
 
     def forward(self, x):
-        for ssa, ff1, peg, iwsa, ff2 in self.layers:
+        for ssa, ff1, peg, ff2, iwsa in self.layers:
             x = ssa(x) + x
             x = ff1(x) + x
 

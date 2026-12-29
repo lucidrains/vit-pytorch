@@ -43,6 +43,9 @@ def set_requires_grad(model, val):
 def log(t, eps = 1e-20):
     return torch.log(t + eps)
 
+def l2norm(t, eps = 1e-6):
+    return F.normalize(t, dim = -1, eps = eps)
+
 # loss function # (algorithm 1 in the paper)
 
 def view_loss_fn(
@@ -72,8 +75,10 @@ def region_loss_fn(
     student_probs = (student_logits / student_temp).softmax(dim = -1)
     teacher_probs = ((teacher_logits - centers) / teacher_temp).softmax(dim = -1)
 
-    sim_matrix = einsum('b i d, b j d -> b i j', student_latent, teacher_latent)
-    sim_indices = sim_matrix.max(dim = -1).indices
+    with torch.no_grad():
+        sim_matrix = einsum('b i d, b j d -> b i j', l2norm(student_latent), l2norm(teacher_latent))
+        sim_indices = sim_matrix.max(dim = -1).indices
+
     sim_indices = repeat(sim_indices, 'b n -> b n k', k = teacher_probs.shape[-1])
     max_sim_teacher_probs = teacher_probs.gather(1, sim_indices)
 
@@ -113,7 +118,7 @@ def update_moving_average(ema_updater, ma_model, current_model):
 
 class L2Norm(nn.Module):
     def forward(self, x, eps = 1e-6):
-        return F.normalize(x, dim = 1, eps = eps)
+        return l2norm(x, eps)
 
 class MLP(nn.Module):
     def __init__(self, dim, dim_out, num_layers, hidden_size = 256):

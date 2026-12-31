@@ -180,7 +180,7 @@ class Transformer(Module):
             ]))
 
     def forward(self, x, context = None):
-        layers = dropout_layers(self.layers, dropout = self.layer_dropout)
+        layers = dropout_layers(self.layers, dropout = self.layer_dropout if self.training else 0.)
 
         for attn, ff in layers:
             x = attn(x, context = context) + x
@@ -203,7 +203,7 @@ class XCATransformer(Module):
             ]))
 
     def forward(self, x):
-        layers = dropout_layers(self.layers, dropout = self.layer_dropout)
+        layers = dropout_layers(self.layers, dropout = self.layer_dropout if self.training else 0.)
 
         for cross_covariance_attn, local_patch_interaction, ff in layers:
             x = cross_covariance_attn(x) + x

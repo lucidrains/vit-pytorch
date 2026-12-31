@@ -114,7 +114,7 @@ class Transformer(nn.Module):
                 LayerScale(dim, FeedForward(dim, mlp_dim, dropout = dropout), depth = ind + 1)
             ]))
     def forward(self, x, context = None):
-        layers = dropout_layers(self.layers, dropout = self.layer_dropout)
+        layers = dropout_layers(self.layers, dropout = self.layer_dropout if self.training else 0.)
 
         for attn, ff in layers:
             x = attn(x, context = context) + x
